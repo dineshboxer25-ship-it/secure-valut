@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>SecureVault – Local Version</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<!-- CryptoJS -->
+<script src="https://cdn.jsdelivr.net/npm/crypto-js@4.1.1/crypto-js.min.js"></script>
+
+<style>
+body { background:#071226; color:#dff3ff; font-family:Arial; margin:0; padding:20px; }
+h1 { text-align:center; color:#7feaf1; }
+.panel { background:#0b1a2d; padding:20px; border-radius:10px; margin-bottom:20px; }
+button { padding:10px 15px; background:#06b6d4; border:none; border-radius:6px; margin-top:10px; cursor:pointer; }
+input { width:100%; padding:10px; margin:6px 0; border:none; border-radius:6px; background:#162235; color:white; }
+.hide { display:none; }
+.card { background:#091624; padding:12px; border-radius:8px; margin-bottom:12px; }
+</style>
+</head>
+<body>
+
+<h1>SecureVault (Local – No Backend)</h1>
+
+<!-- HOME -->
+<div id="home" class="panel">
+  <button onclick="showUser()">User Login</button>
+  <button onclick="showAdmin()">Admin Login</button>
+</div>
+
+<!-- USER LOGIN / REGISTER -->
+<div id="userPanel" class="panel hide">
+  <h2>User Panel</h2>
+  <h3>Create Account</h3>
+  <input id="regUser" placeholder="Username">
+  <input id="regPass" type="password" placeholder="Master Password">
+  <button onclick="registerUser()">Create Account</button>
+
+  <h3>Login</h3>
+  <input id="logUser" placeholder="Username">
+  <input id="logPass" type="password" placeholder="Master Password">
+  <button onclick="loginUser()">Login</button>
+
+  <button onclick="backHome()">Back</button>
+</div>
+
+<!-- USER VAULT -->
+<div id="vault" class="panel hide">
+  <h2>User Vault – <span id="vaultUser"></span></h2>
+  <button onclick="logout()">Logout</button>
+
+  <div class="card">
+    <input id="title" placeholder="Title (Netflix)">
+    <input id="acc" placeholder="Account Username">
+    <input id="sec" placeholder="Password">
+    <button onclick="savePassword()">Encrypt & Save</button>
+  </div>
+
+  <h3>Saved Passwords</h3>
+  <div id="list"></div>
+</div>
+
+<!-- ADMIN PANEL -->
+<div id="adminPanel" class="panel hide">
+  <h2>Admin Login</h2>
+  <p>Admin username = password</p>
+  <input id="adminUser" placeholder="Enter username to view encrypted passwords">
+  <input id="adminPass" type="password" placeholder="Admin password (same as username)">
+  <button onclick="loginAdmin()">Login</button>
+  <button onclick="backHome()">Back</button>
+</div>
+
+<!-- ADMIN VIEW -->
+<div id="adminView" class="panel hide">
+  <h2>Admin — Encrypted Passwords of: <span id="adminTarget"></span></h2>
+  <button onclick="logoutAdmin()">Logout</button>
+  <button onclick="loadAdminUserData()">Refresh</button>
+  <div id="adminList"></div>
+</div>
+
+<script>
+// Utility
+const $ = id => document.getElementById(id);
+
+// PBKDF2 (100k)
+function deriveKeyHex(pass, salt){
+  return CryptoJS.PBKDF2(pass, CryptoJS.enc.Hex.parse(salt), {
+    keySize: 256/32,
+    iterations: 100000
+  }).toString(CryptoJS.enc.Hex);
+}
+
+// AES Encrypt / Decrypt
+function encryptAES(text, keyHex){
+  const key = CryptoJS.enc.Hex.parse(keyHex);
+  const iv = CryptoJS.lib.WordArray.random(16);
+  const enc = CryptoJS.AES.encrypt(text, key, { iv });
+  return CryptoJS.enc.Base64.stringify(iv) + ":" + enc.toString();
+}
+
+function decryptAES(data, keyHex){
+  const key = CryptoJS.enc.Hex.parse(keyHex);
+  const [iv, ct] = data.split(":");
+  return CryptoJS.AES.decrypt(ct, key, { iv:CryptoJS.enc.Base64.parse(iv) }).toString(CryptoJS.enc.Utf8);
+}
+
+// Navigation
+function showUser(){ home.classList.add("hide"); userPanel.classList.remove("hide"); }
+function showAdmin(){ home.classList.add("hide"); adminPanel.classList.remove("hide"); }
+function backHome(){ 
+  userPanel.classList.add("hide");
+  adminPanel.classList.add("hide");
+  vault.classList.add("hide");
+  adminView.classList.add("hide");
+  home.classList.remove("hide");
+}
+
+// Local DB
+let users = JSON.parse(localStorage.getItem("sv_users") || "{}");
+
+// Register User
+function registerUser(){
+  let username = regUser.value.trim();
+  let pass = regPass.value;
+
+  if(!username || !pass) return alert("Enter all fields");
+
+  if(users[username]) return alert("User already exists!");
+
+  const salt = CryptoJS.lib.WordArray.random(16).toString(CryptoJS.enc.Hex);
+  const keyHex = deriveKeyHex(pass, salt);
+  const masterHash = CryptoJS.SHA256(keyHex).toString();
+
+  users[username] = { salt, masterHash, passwords: [] };
+  localStorage.setItem("sv_users", JSON.stringify(users));
+
+  alert("Account created.");
+}
+
+// Login User
+function loginUser(){
+  let username = logUser.value.trim();
+  let pass = logPass.value;
+
+  let user = users[username];
+  if(!user) return alert("User not found");
+
+  const keyHex = deriveKeyHex(pass, user.salt);
+  const masterHash = CryptoJS.SHA256(keyHex).toString();
+
+  if(masterHash !== user.masterHash) return alert("Invalid password");
+
+  sessionStorage.setItem("sv_key", keyHex);
+  sessionStorage.setItem("sv_user", username);
+
+  userPanel.classList.add("hide");
+  vault.classList.remove("hide");
+  vaultUser.innerText = username;
+
+  loadPasswords();
+}
+
+// Load user passwords
+function loadPasswords(){
+  let username = sessionStorage.getItem("sv_user");
+  let user = users[username];
+
+  list.innerHTML = "";
+  user.passwords.forEach(p => {
+    let item = document.createElement("div");
+    item.className = "card";
+    item.innerHTML = `
+      <b>${p.title}</b> (${p.account})<br>
+      <div>${p.encrypted}</div>
+      <button onclick="showPass('${p.encrypted}')">Decrypt</button>
+    `;
+    list.appendChild(item);
+  });
+}
+
+// Save password
+function savePassword(){
+  let title = document.getElementById("title").value.trim();
+  let accUser = acc.value.trim();
+  let secret = sec.value;
+
+  if(!title || !secret) return alert("Title & Password required");
+
+  let keyHex = sessionStorage.getItem("sv_key");
+  const encrypted = encryptAES(secret, keyHex);
+
+  let username = sessionStorage.getItem("sv_user");
+  users[username].passwords.push({
+    title,
+    account: accUser,
+    encrypted
+  });
+
+  localStorage.setItem("sv_users", JSON.stringify(users));
+  loadPasswords();
+}
+
+function showPass(enc){
+  let key = sessionStorage.getItem("sv_key");
+  alert("Decrypted Password:\n\n" + decryptAES(enc, key));
+}
+
+function logout(){
+  sessionStorage.clear();
+  vault.classList.add("hide");
+  home.classList.remove("hide");
+}
+
+// ADMIN LOGIN (NEW LOGIC)
+function loginAdmin(){
+  let u = adminUser.value.trim();
+  let p = adminPass.value;
+
+  if(u !== p) return alert("Admin password must match username");
+
+  adminPanel.classList.add("hide");
+  adminView.classList.remove("hide");
+
+  sessionStorage.setItem("admin_target", u);
+  adminTarget.innerText = u;
+
+  loadAdminUserData();
+}
+
+// LOAD ONLY ONE USER'S ENCRYPTED PASSWORDS
+function loadAdminUserData(){
+  let target = sessionStorage.getItem("admin_target");
+  adminList.innerHTML = "";
+
+  if(!users[target]) {
+    adminList.innerHTML = `<p>No such user found.</p>`;
+    return;
+  }
+
+  let pwList = users[target].passwords;
+
+  if(pwList.length === 0){
+    adminList.innerHTML = `<p>No saved passwords for this user.</p>`;
+    return;
+  }
+
+  pwList.forEach(p=>{
+    let card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `
+      <b>${p.title}</b><br>
+      <div>${p.encrypted}</div>
+    `;
+    adminList.appendChild(card);
+  });
+}
+
+function logoutAdmin(){
+  sessionStorage.removeItem("admin_target");
+  adminView.classList.add("hide");
+  home.classList.remove("hide");
+}
+</script>
+
+</body>
+</html>
